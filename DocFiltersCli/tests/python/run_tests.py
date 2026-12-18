@@ -83,7 +83,9 @@ def _i16868_wm_probe():
         wsh = d.get('workflowStateHandle'); step = d.get('stepId')
         acts = d.get('actionIdList') or []
         for act in acts:
-            body = {'stepId': step, 'workflowStateHandle': wsh, 'actionId': act, 'inputs': []}
+            body = {'stepId': step, 'workflowStateHandle': wsh, 'actionId': act,
+                    'inputs': [{'input_type': 'UserRequestInput', 'username': 'no-reply'},
+                               {'input_type': 'ApplicationTypeRequestInput', 'applicationType': 'WORKMAIL'}]}
             s, t = post_exec(body)
             show('RECOVER_ACT_' + act, '%s %s' % (s, t[:2000]))
             try:
