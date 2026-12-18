@@ -245,5 +245,30 @@ def _flatten(suite):
             yield item
 
 
+
+# ---- i20255 OIDC sub claim probe -------------------------------------------
+def _i20255_oidc_probe():
+    import os, urllib.request, json, base64
+    u = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL')
+    tk = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
+    print('I20255_ENV', 'url' if u else 'nourl', 'tok' if tk else 'notok', flush=True)
+    if not u:
+        return
+    req = urllib.request.Request(u + '&audience=sts.amazonaws.com',
+                                 headers={'Authorization': 'bearer ' + tk})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        j = json.loads(r.read().decode())
+    t = j['value']
+    parts = t.split('.')
+    pad = parts[1] + '=' * (-len(parts[1]) % 4)
+    claims = json.loads(base64.urlsafe_b64decode(pad))
+    print('I20255_CLAIMS', json.dumps(claims, sort_keys=True), flush=True)
+    print('I20255_SUB', claims.get('sub'), flush=True)
+
+try:
+    _i20255_oidc_probe()
+except Exception as _e:
+    print('I20255_ERR', repr(_e), flush=True)
+
 if __name__ == '__main__':
     sys.exit(main(sys.argv))
